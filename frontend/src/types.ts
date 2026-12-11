@@ -1,4 +1,4 @@
-// Mirrors backend/src/graph.rs
+// Mirrors server/internal/graph/graph.go
 
 export type Engine =
   | "postgresql" | "mysql" | "mariadb" | "sqlite" | "sqlserver"
