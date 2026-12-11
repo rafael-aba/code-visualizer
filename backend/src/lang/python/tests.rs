@@ -9,7 +9,7 @@ fn endpoints(g: &Graph) -> Vec<String> {
         .nodes
         .iter()
         .filter_map(|n| match &n.kind {
-            Kind::Endpoint { method, path } => Some(format!("{method} {path}")),
+            Kind::Endpoint { method, path, .. } => Some(format!("{method} {path}")),
             _ => None,
         })
         .collect();
@@ -100,7 +100,7 @@ fn follows_dependencies_and_services() {
              def leaf(): pass\ndef get_service() -> 'Service': return Service()\n",
         ),
     ]);
-    assert_eq!(arrows(&g, "a"), ["-> Service", "-> Service.work", "-> get_service"]);
+    assert_eq!(arrows(&g, "a"), ["-> Service.work", "-> get_service"]);
     assert!(arrows(&g, "b").contains(&"-> Service.work".to_string()));
     assert_eq!(arrows(&g, "Service.work"), ["-> Helper.run_it"]);
     assert_eq!(arrows(&g, "Helper.run_it"), ["-> leaf"]);
@@ -181,12 +181,20 @@ fn generic_repositories() {
 fn contracts_carry_models() {
     let g = chart(&[(
         "main.py",
-        "from fastapi import FastAPI, BackgroundTasks\nfrom pydantic import BaseModel\nfrom enum import Enum\n\
+        "from fastapi import FastAPI, BackgroundTasks, Depends\nfrom pydantic import BaseModel\nfrom enum import Enum\n\
          class Color(Enum):\n    RED = 1\nclass In(BaseModel):\n    name: str\n    color: Color\nclass Out(BaseModel):\n    ok: bool\n\
-         app = FastAPI()\n@app.post('/', response_model=Out)\ndef home(x: In, bg: BackgroundTasks):\n    bg.add_task(later, x)\n    return make(x)\n\
+         app = FastAPI()\n@app.post('/', response_model=Out)\ndef home(x: In, bg: BackgroundTasks, q: Out = Depends(), z: int = Depends(later)):\n    bg.add_task(later, x)\n    return make(x)\n\
          def make(x: In, n: int = 3) -> list[Out]: return [Out(ok=True)]\ndef later(x): pass\n",
     )]);
-    assert_eq!(arrows(&g, "home"), ["-> In", "-> Out", "-> later", "-> make"]);
+    assert_eq!(arrows(&g, "home"), ["-> later", "-> make"]);
+    // types are not blocks; an API's own are on its block, minus what FastAPI injects
+    let contract = g.nodes.iter().find_map(|n| match &n.kind {
+        Kind::Endpoint { contract, .. } => Some(contract.clone()),
+        _ => None,
+    });
+    let contract = contract.unwrap();
+    assert_eq!(contract.request.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["x", "q"]);
+    assert_eq!(contract.response[0].models, ["class:main.py::Out"]);
     let e = g.edges.iter().find(|e| e.target.ends_with("::make")).unwrap();
     assert_eq!(e.params[0].name, "x");
     assert_eq!(e.params[0].ty.models, ["class:main.py::In"]);

@@ -173,10 +173,14 @@ pub fn tables(sql: &str) -> Vec<(String, Op)> {
         }
     }
 
+    // T-SQL writes through an alias: UPDATE u SET ... FROM Users u
+    let mut aliases: Vec<(String, String)> = Vec::new();
     let mut out: Vec<(String, Op)> = Vec::new();
     let mut add = |name: String, op: Op| {
         let lower = name.to_lowercase();
-        let system = ["information_schema.", "pg_catalog.", "sys."].iter().any(|s| lower.starts_with(s))
+        // temporary tables and table variables live only inside the statement
+        let local = lower.starts_with('#') || lower.starts_with('@');
+        let system = local || ["information_schema.", "pg_catalog.", "sys."].iter().any(|s| lower.starts_with(s))
             || matches!(lower.as_str(), "sqlite_master" | "sqlite_schema");
         if system || ctes.contains(&lower) || name.chars().all(|c| c.is_ascii_digit()) {
             return;
@@ -222,17 +226,16 @@ pub fn tables(sql: &str) -> Vec<(String, Op)> {
                             let Some((name, next)) = read_name(&t, j) else { break };
                             // a set-returning function, not a table
                             if t.get(next) != Some(&Tok::Sym('(')) {
-                                add(name, op);
+                                add(name.clone(), op);
                             }
                             // skip alias, look for a comma
                             j = next;
                             if kw(j) == "AS" {
                                 j += 1;
                             }
-                            if let Some(Tok::Word(w)) = t.get(j)
-                                && !STOP.contains(&w.to_ascii_uppercase().as_str())
-                            {
-                                j += 1;
+                            if let Some((a, after)) = alias(&t, j) {
+                                aliases.push((a, name));
+                                j = after;
                             }
                             if t.get(j) == Some(&Tok::Sym(',')) {
                                 j += 1;
@@ -249,7 +252,19 @@ pub fn tables(sql: &str) -> Vec<(String, Op)> {
                         if let Some((name, next)) = read_name(&t, j)
                             && t.get(next) != Some(&Tok::Sym('('))
                         {
-                            add(name, Op::Read);
+                            add(name.clone(), Op::Read);
+                            let at = if kw(next) == "AS" { next + 1 } else { next };
+                            if let Some((a, _)) = alias(&t, at) {
+                                aliases.push((a, name));
+                            }
+                        }
+                    }
+                    // DELETE u FROM Users u
+                    "DELETE" if kw(i + 1) != "FROM" => {
+                        if let Some((name, next)) = read_name(&t, i + 1)
+                            && kw(next) == "FROM"
+                        {
+                            add(name, Op::Write);
                         }
                     }
                     "INTO" => {
@@ -286,7 +301,30 @@ pub fn tables(sql: &str) -> Vec<(String, Op)> {
         }
         i += 1;
     }
-    out
+    for (name, op) in &mut out {
+        if *op == Op::Write
+            && let Some((_, table)) = aliases.iter().find(|(a, _)| a.eq_ignore_ascii_case(name))
+        {
+            *name = table.clone();
+        }
+    }
+    let mut seen: Vec<(String, Op)> = Vec::new();
+    for x in out {
+        let local = x.0.starts_with(['#', '@']);
+        if !local && !seen.contains(&x) {
+            seen.push(x);
+        }
+    }
+    seen
+}
+
+/// A table's alias at `i`, and the index after it.
+fn alias(t: &[Tok], i: usize) -> Option<(String, usize)> {
+    match t.get(i)? {
+        Tok::Word(w) if !STOP.contains(&w.to_ascii_uppercase().as_str()) => Some((w.clone(), i + 1)),
+        Tok::Quoted(q) if !q.starts_with('{') => Some((q.clone(), i + 1)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -324,6 +362,13 @@ mod tests {
             ["a:Write"]
         );
         assert_eq!(t("SELECT 'copied FROM nowhere' FROM a"), ["a:Read"]);
+    }
+
+    #[test]
+    fn t_sql() {
+        assert_eq!(t("SELECT * FROM @Ids i JOIN #Temp t ON 1=1 JOIN [dbo].[User] u ON 1=1"), ["dbo.User:Read"]);
+        assert_eq!(t("UPDATE U SET a = 1 FROM [Users] U WHERE 1=1"), ["Users:Write", "Users:Read"]);
+        assert_eq!(t("DELETE d FROM Device AS d INNER JOIN Other o ON 1=1"), ["Device:Write", "Device:Read", "Other:Read"]);
     }
 
     #[test]

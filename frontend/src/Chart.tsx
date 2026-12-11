@@ -70,7 +70,6 @@ const edgeTypes = { link: LinkView };
 const RED = "#ff5d57";
 const INK: Record<Link["kind"], string> = {
   call: "#8b9bab",
-  class: "#3f8780",
   database: "#c3ccd6",
   http: "#8d7bd4",
 };

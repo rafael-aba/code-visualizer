@@ -8,7 +8,6 @@
   --text: #dfe7ee;
   --muted: #93a3b3;
   --api: #f0b95c;
-  --class: #4fa39a;
   --http: #9a86e0;
   --red: #ff5d57;
   --sans: "IBM Plex Sans", system-ui, sans-serif;
@@ -107,10 +106,12 @@ form.link button:disabled { background: var(--raised); color: var(--muted); curs
 .icon { width: 28px; height: 28px; border-radius: 4px; color: var(--muted); font-size: 18px; line-height: 1; flex: none; }
 .icon:hover { color: var(--text); background: var(--raised); }
 .stage { position: relative; flex: 1; min-height: 0; display: flex; }
-.blocktab { padding: 40px; display: grid; align-content: start; gap: 8px; }
+.blocktab { flex: 1; min-height: 0; overflow-y: auto; padding: 40px; }
+.blocktab > * { max-width: 640px; }
+.blocktab > p, .blocktab > .at { margin-top: 8px; }
 .blocktab h1 { font: 500 22px/1.3 var(--mono); overflow-wrap: anywhere; }
-.blocktab .at { color: var(--muted); justify-self: start; }
-.soon { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); }
+.blocktab > .at { display: inline-block; }
+.blocktab > .soon { margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); }
 
 /* ---- chart ---- */
 .chart { flex: 1; min-width: 0; position: relative; }
@@ -126,7 +127,6 @@ form.link button:disabled { background: var(--raised); color: var(--muted); curs
 .hint { pointer-events: none; }
 
 .link .react-flow__edge-path { stroke: #8b9bab; stroke-width: 1.3; }
-.link.class .react-flow__edge-path { stroke: #3f8780; stroke-width: 1.1; }
 .link.database .react-flow__edge-path { stroke: #c3ccd6; }
 .link.http .react-flow__edge-path { stroke: #8d7bd4; }
 .link.guess .react-flow__edge-path { stroke-dasharray: 6 5; }
@@ -143,8 +143,6 @@ form.link button:disabled { background: var(--raised); color: var(--muted); curs
 .shape.endpoint .name b { font-weight: 500; opacity: 0.72; }
 .shape.endpoint .sub { color: #5c430f; max-width: 100%; }
 .shape.function { background: var(--raised); border: 1.5px solid #566b80; }
-.shape.class { padding-bottom: 10px; }
-.shape.class path { fill: #14292a; stroke: var(--class); stroke-width: 1.5; }
 .shape.http { flex-direction: row; align-items: center; gap: 8px; padding: 0 24px; }
 .shape.http path { fill: #221d38; stroke: var(--http); stroke-width: 1.5; }
 .shape.http .globe { position: relative; flex: none; color: var(--http); }
@@ -175,14 +173,14 @@ del { text-decoration: line-through; }
 .shape.endpoint.red .name { color: #2b0504; }
 .shape.endpoint.red .sub { color: #5e0f0b; }
 .shape.function.red { background: #4a1613; border-color: var(--red); }
-.shape.class.red path, .shape.http.red > svg:first-child path { fill: #4a1613; stroke: var(--red); }
+.shape.http.red > svg:first-child path { fill: #4a1613; stroke: var(--red); }
 .shape.database.red .side { fill: #ffe3e1; stroke: var(--red); stroke-width: 3; }
 .shape.database.red .lid { fill: #ffb3ae; stroke: var(--red); stroke-width: 3; }
 .shape.database.red .name { color: var(--red); }
 .shape.red.removed .name, .shape.red.removed .sub { color: var(--red); }
 .shape.red.removed .name { text-decoration: line-through; }
 .shape.endpoint.red.removed, .shape.function.red.removed { background: var(--ground); border: 1.5px dashed var(--red); }
-.shape.class.red.removed path, .shape.http.red.removed > svg:first-child path { fill: var(--ground); stroke-dasharray: 5 4; }
+.shape.http.red.removed > svg:first-child path { fill: var(--ground); stroke-dasharray: 5 4; }
 .shape.database.red.removed .side, .shape.database.red.removed .lid { fill: #cfd6dd; stroke-dasharray: 6 5; }
 
 .fold {
@@ -198,8 +196,8 @@ del { text-decoration: line-through; }
 .panel h2 { flex: 1; min-width: 0; font: 500 14px/1.5 var(--mono); display: grid; overflow-wrap: anywhere; }
 .panel .arrow { color: var(--muted); line-height: 1.2; }
 .panel .body { overflow-y: auto; padding: 4px 18px 28px; }
-.panel section { margin-top: 18px; }
-.panel h3 { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.panel section, .blocktab section { margin-top: 18px; }
+.panel h3, .blocktab h3 { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 .panel .lead { margin: 14px 0; overflow-wrap: anywhere; }
 .warn { margin-top: 14px; padding: 8px 12px; border-radius: 6px; background: var(--raised); border: 1px dashed #566b80; }
 .fields { margin: 0; }

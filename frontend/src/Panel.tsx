@@ -39,7 +39,7 @@ const mark = (c?: Change) => (c ? `red ${c}` : undefined);
 
 const OPS: Record<Op, string> = { read: "reads", write: "writes", unknown: "uses" };
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+export function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section>
       <h3>{title}</h3>
@@ -53,7 +53,7 @@ type Row = Field & { default?: string };
 const type = (f: Row) => f.type.text + (f.default ? ` = ${f.default}` : "");
 
 /** A list of fields. Given how it looked `before` a pull request, marks what changed. */
-function Fields({ fields, before }: { fields: Row[]; before?: Row[] }) {
+export function Fields({ fields, before }: { fields: Row[]; before?: Row[] }) {
   const was = new Map(before?.map((f) => [f.name, f]));
   const now = new Set(fields.map((f) => f.name));
   const gone = before?.filter((f) => !now.has(f.name)) ?? [];
@@ -91,7 +91,7 @@ function Fields({ fields, before }: { fields: Row[]; before?: Row[] }) {
 }
 
 /** The models a contract mentions, and the models those mention. */
-function Models({ ctx, types, open }: { ctx: Ctx; types: TypeRef[]; open?: boolean }) {
+export function Models({ ctx, types }: { ctx: { report: Report }; types: TypeRef[] }) {
   const ids: string[] = [];
   const add = (t: TypeRef) =>
     t.models.forEach((m) => {
@@ -108,7 +108,7 @@ function Models({ ctx, types, open }: { ctx: Ctx; types: TypeRef[]; open?: boole
         const m = ctx.report.models[id];
         const old = ctx.report.modelsBefore?.[id];
         return (
-          <details key={id} open={open || direct.has(id) || !!old} className="card">
+          <details key={id} open={direct.has(id) || !!old} className="card">
             <summary>
               <code className={old && "red"}>{m.name}</code> <span className="tag">{m.kind}</span>
             </summary>
@@ -171,16 +171,6 @@ function LinkPanel({ ctx, link }: { ctx: Ctx; link: Link }) {
             types={[...(link.params ?? []).map((p) => p.type), ...(link.returns ? [link.returns] : [])]}
           />
           <Sites ctx={ctx} title="Called from" link={link} />
-        </>
-      );
-    case "class":
-      return (
-        <>
-          <p className="lead">
-            {name(ctx.ix.blocks.get(link.source))} {link.uses?.join(", ")} <code>{to?.label}</code>.
-          </p>
-          <Models ctx={ctx} types={[{ text: "", models: [link.target] }]} />
-          <Sites ctx={ctx} title="Used at" link={link} />
         </>
       );
     case "database":

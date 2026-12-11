@@ -1,13 +1,6 @@
 import type { Block, Engine } from "./types";
 import { LOGOS } from "./logos";
 
-/** Rectangle with a wavy base. */
-export function wavy(w: number, h: number): string {
-  const a = Math.min(8, h * 0.15);
-  const y = h - a;
-  return `M0.75,0.75H${w - 0.75}V${y}C${w * 0.75},${y - a * 1.6} ${w * 0.66},${y - a * 1.2} ${w / 2},${y}S${w * 0.25},${y + a * 1.6} 0.75,${y}Z`;
-}
-
 function hexagon(w: number, h: number): string {
   const c = h * 0.32;
   return `M${c},0.75H${w - c}L${w - 0.75},${h / 2}L${w - c},${h - 0.75}H${c}L0.75,${h / 2}Z`;
@@ -61,16 +54,6 @@ export function Shape({ block: b, w, h }: { block: Block; w: number; h: number }
         <span className={`shape function${state}`} style={box}>
           <span className="name">{b.label}</span>
           <span className="sub">{sub(b.file.split("/").pop() ?? "")}</span>
-        </span>
-      );
-    case "class":
-      return (
-        <span className={`shape class${state}`} style={box}>
-          <svg width={w} height={h} aria-hidden="true">
-            <path d={wavy(w, h)} />
-          </svg>
-          <span className="name">{b.label}</span>
-          <span className="sub">{sub(b.classKind)}</span>
         </span>
       );
     case "http":

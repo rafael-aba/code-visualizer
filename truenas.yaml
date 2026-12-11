@@ -1,0 +1,15 @@
+# In TrueNAS: Apps > Discover Apps > three-dot menu > Install via YAML, then paste this.
+services:
+  code-visualizer:
+    image: ghcr.io/rafael-aba/code-visualizer:latest
+    # Look for a newer release every time the app starts
+    pull_policy: always
+    restart: unless-stopped
+    ports:
+      - "33333:33333"
+    mem_limit: 4g
+    memswap_limit: 4g
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
