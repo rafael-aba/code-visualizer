@@ -8,6 +8,7 @@ mod infer;
 mod tests;
 
 use crate::ir::*;
+use crate::lang::{GENERIC, one_line};
 use crate::project::{Project, is_test_path};
 use index::*;
 use infer::*;
@@ -16,16 +17,6 @@ use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 const VERBS: &[&str] = &["get", "post", "put", "patch", "delete", "head", "options", "trace"];
-
-/// Method names too common to guess a target from the name alone.
-const GENERIC: &[&str] = &[
-    "get", "set", "add", "update", "delete", "remove", "list", "all", "first", "filter", "save",
-    "find", "execute", "run", "close", "open", "read", "write", "send", "append", "extend", "pop",
-    "keys", "values", "items", "copy", "dict", "json", "format", "join", "split", "strip", "encode",
-    "decode", "start", "stop", "commit", "rollback", "refresh", "count", "index", "insert", "sort",
-    "exists", "query", "connect", "disconnect", "info", "debug", "error", "warning", "exception",
-    "log", "process", "handle", "validate", "replace", "clear", "flush", "submit", "result", "wait",
-];
 
 type RouterKey = (usize, usize);
 
@@ -199,10 +190,18 @@ fn table_name(ix: &Index, i: usize) -> Option<String> {
     (mapped && is_orm && !is_abstract && !c.base_ids.is_empty()).then(|| c.name.to_lowercase())
 }
 
+/// Parameters FastAPI and Starlette supply, rather than the caller.
+fn is_framework(s: &str) -> bool {
+    (s.starts_with("fastapi") || s.starts_with("starlette"))
+        && matches!(
+            last_seg(s),
+            "Request()" | "Response()" | "BackgroundTasks()" | "WebSocket()" | "HTTPConnection()"
+        )
+}
+
 #[derive(Default)]
 struct Facts {
     calls: Vec<Call>,
-    class_uses: Vec<ClassUse>,
     db: Vec<DbAccess>,
     http: Vec<HttpCall>,
 }
@@ -227,17 +226,7 @@ impl<'a> Analyzer<'a> {
     }
 
     fn snippet(&self, file: usize, n: Node<'a>) -> String {
-        let t: String = self
-            .t
-            .text(file, n)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if t.chars().count() > 180 {
-            t.chars().take(179).chain(['…']).collect()
-        } else {
-            t
-        }
+        one_line(self.t.text(file, n))
     }
 
     /// Of a definition together with its decorators.
@@ -277,9 +266,6 @@ impl<'a> Analyzer<'a> {
             let mut ty = TypeRef::default();
             if let Some(a) = p.ann {
                 let (r, info) = self.type_ref(a, file);
-                for c in &info.models {
-                    self.uses(&mut facts, *c, How::Takes, a.start_position().row + 1);
-                }
                 for (d, dfile) in &info.depends {
                     self.dependency(*d, *dfile, a.start_position().row + 1, &mut facts);
                 }
@@ -305,11 +291,7 @@ impl<'a> Analyzer<'a> {
 
         let mut returns = TypeRef::default();
         if let Some(r) = f.node.child_by_field_name("return_type") {
-            let (t, info) = self.type_ref(r, file);
-            for c in info.models {
-                self.uses(&mut facts, c, How::Returns, r.start_position().row + 1);
-            }
-            returns = t;
+            returns = self.type_ref(r, file).0;
         } else {
             // Not annotated: say what we worked out, if it was something.
             for t in self.t.return_ty(i).variants() {
@@ -328,7 +310,6 @@ impl<'a> Analyzer<'a> {
                 }
                 returns.text.push_str(&name);
                 returns.models.push(cls.id.clone());
-                self.uses(&mut facts, c, How::Returns, line);
             }
         }
 
@@ -367,16 +348,8 @@ impl<'a> Analyzer<'a> {
             params,
             returns,
             calls: facts.calls,
-            class_uses: facts.class_uses,
             db: facts.db,
             http: facts.http,
-        }
-    }
-
-    fn uses(&self, out: &mut Facts, c: usize, how: How, line: usize) {
-        let class = self.t.ix.classes[c].id.clone();
-        if !out.class_uses.iter().any(|u| u.class == class && u.how == how) {
-            out.class_uses.push(ClassUse { class, how, line });
         }
     }
 
@@ -407,7 +380,6 @@ impl<'a> Analyzer<'a> {
                 }
             }
             Ty::Cls(c) => {
-                self.uses(out, *c, How::Creates, line);
                 for init in ["__init__", "__post_init__"] {
                     if let Some(m) = self.t.ix.find_method(*c, init) {
                         self.call_edge(out, m, certain, line, text.to_string());
@@ -543,11 +515,6 @@ impl<'a> Analyzer<'a> {
             .unwrap_or(Ty::Unknown);
 
         self.invoke(&ft, true, line, &text, out);
-        if let Ty::Cls(c) = &recv
-            && is_validator(method)
-        {
-            self.uses(out, *c, How::Creates, line);
-        }
 
         if matches!(method, "include_router" | "mount" | "add_api_route") {
             self.wire(n, method, &recv, env);
@@ -560,7 +527,7 @@ impl<'a> Analyzer<'a> {
             && !ft.known()
             && !recv.known()
             && method.len() >= 5
-            && !GENERIC.contains(&method)
+            && (method == "create" || !GENERIC.contains(&method))
             && let Some(c) = self.t.ix.methods_by_name.get(method)
         {
             let service = &self.services[env.file];
@@ -802,6 +769,59 @@ impl<'a> Analyzer<'a> {
         out
     }
 
+    /// What a route's caller sends, and what it gets back.
+    fn contract(&self, r: &Route<'a>, out: &Program) -> (Vec<Param>, Vec<TypeRef>) {
+        let f = &self.t.ix.funcs[r.func];
+        let mut request = Vec::new();
+        for (i, p) in f.params.iter().enumerate() {
+            let mut info = AnnInfo::default();
+            let ty = match p.ann {
+                Some(a) => self.t.ann(a, f.file, &mut info),
+                None => Ty::Unknown,
+            };
+            let by_default = p.default.filter(|d| {
+                d.kind() == "call"
+                    && d.child_by_field_name("function")
+                        .is_some_and(|x| is_depends(self.t.text(f.file, x)))
+            });
+            let dep = info.depends.first().copied().or_else(|| {
+                Some((self.t.depends_arg(by_default?, f.file).or(p.ann)?, f.file))
+            });
+            // Depends(SomeModel) is a form or a set of query parameters.
+            let is_input = |(n, file): (Node<'a>, usize)| {
+                let n = if n.kind() == "type" { n.named_child(0).unwrap_or(n) } else { n };
+                match self.t.infer(n, &Env { file, ..Default::default() }) {
+                    Ty::Cls(c) => self.t.ix.classes[c].kind == ClassKind::Model,
+                    Ty::Ext(s) => s.contains("RequestForm"),
+                    _ => false,
+                }
+            };
+            // FastAPI fills these in itself.
+            let injected = dep.is_some_and(|d| !is_input(d))
+                || p.name.starts_with('*')
+                || matches!(p.name.as_str(), "self" | "cls" | "/")
+                || matches!(&ty, Ty::Ext(s) if is_framework(s));
+            if injected || (i == 0 && f.class.is_some() && !f.is_static) {
+                continue;
+            }
+            request.push(Param {
+                name: p.name.clone(),
+                ty: p.ann.map(|a| self.type_ref(a, f.file).0).unwrap_or_default(),
+                default: p.default.map(|d| self.snippet(f.file, d)),
+            });
+        }
+        let response = match r.response {
+            Some((n, file)) => Some(self.type_ref(n, file).0),
+            None => out
+                .functions
+                .iter()
+                .find(|x| x.id == f.id)
+                .map(|x| x.returns.clone())
+                .filter(|t| !t.text.is_empty() && t.text != "None"),
+        };
+        (request, response.into_iter().collect())
+    }
+
     fn endpoints(&self, out: &mut Program) {
         let ix = &self.t.ix;
         let mut cache: HashMap<RouterKey, Vec<(String, Vec<(Node<'a>, usize)>)>> = HashMap::new();
@@ -826,12 +846,14 @@ impl<'a> Analyzer<'a> {
                     if !seen.insert((m.clone(), path.clone(), r.func)) {
                         continue;
                     }
+                    let (request, response) = self.contract(r, out);
                     out.endpoints.push(Endpoint {
                         method: m.clone(),
                         path: path.clone(),
                         handler: f.id.clone(),
                         service: self.services[f.file].clone(),
-                        response: r.response.map(|(n, file)| self.type_ref(n, file).0),
+                        request,
+                        response,
                         extra_calls: facts.calls.clone(),
                     });
                 }
@@ -895,8 +917,6 @@ impl<'a> Analyzer<'a> {
             kind: c.kind,
             file: ix.files[c.file].path.clone(),
             line: c.node.start_position().row + 1,
-            end_line: c.node.end_position().row + 1,
-            hash: self.fingerprint(c.file, c.node),
             service: self.services[c.file].clone(),
             fields,
             table: c.table.clone(),

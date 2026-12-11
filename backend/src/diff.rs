@@ -1,9 +1,9 @@
 //! Charts a pull request: the code after it, with what it changed marked, plus
 //! whatever it removed.
 
-use crate::graph::{Change, Contract, Edge, EdgeKind, EdgeTable, Graph, Kind, Model, Table};
+use crate::graph::{Change, Contract, Edge, EndpointContract, EdgeKind, EdgeTable, Graph, Kind, Model, Table};
 use crate::graph::{build, build_within, sort_tables};
-use crate::ir::{Field, Program};
+use crate::ir::{ClassKind, Field, Program};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub fn chart(before: &Program, after: &Program) -> Graph {
@@ -19,11 +19,9 @@ pub fn chart(before: &Program, after: &Program) -> Graph {
     merge(old, new, &sources(before), &sources(after))
 }
 
-/// Fingerprint of every function and class, by id.
+/// Fingerprint of every function, by id.
 fn sources(p: &Program) -> HashMap<&str, u64> {
-    let f = p.functions.iter().map(|f| (f.id.as_str(), f.hash));
-    let c = p.classes.iter().map(|c| (c.id.as_str(), c.hash));
-    f.chain(c).collect()
+    p.functions.iter().map(|f| (f.id.as_str(), f.hash)).collect()
 }
 
 fn merge(old: Graph, new: Graph, was: &HashMap<&str, u64>, is: &HashMap<&str, u64>) -> Graph {
@@ -82,6 +80,23 @@ fn merge(old: Graph, new: Graph, was: &HashMap<&str, u64>, is: &HashMap<&str, u6
                     m.change = Some(Change::Changed);
                 }
             }
+            (
+                Kind::Endpoint { contract: then, .. },
+                Kind::Endpoint { contract: now, before, .. },
+            ) => {
+                // Its models are on no arrow, so the API itself says they changed.
+                let of = |c: &EndpointContract| -> Vec<String> {
+                    let sent = c.request.iter().flat_map(|p| p.ty.models.clone());
+                    sent.chain(c.response.iter().flat_map(|r| r.models.clone())).collect()
+                };
+                let models = of(&then).iter().chain(&of(now)).any(|m| changed_models.contains(m));
+                if then != *now || models {
+                    m.change.get_or_insert(Change::Changed);
+                }
+                if then != *now {
+                    *before = Some(then);
+                }
+            }
             _ => {}
         }
     }
@@ -115,7 +130,6 @@ fn merge(old: Graph, new: Graph, was: &HashMap<&str, u64>, is: &HashMap<&str, u6
         };
         let e = &mut edges[*i];
         let mut changed = match e.kind {
-            EdgeKind::Class => changed_models.contains(&e.target),
             EdgeKind::Call => mentioned(e).chain(mentioned(&o)).any(|m| changed_models.contains(m)),
             EdgeKind::Database => e.tables.iter().any(|t| {
                 t.name.as_deref().is_some_and(|n| changed_tables.contains(&(e.target.as_str(), n)))
@@ -215,12 +229,11 @@ fn contract(e: &mut Edge) -> Contract {
     Contract {
         params: std::mem::take(&mut e.params),
         returns: e.returns.take(),
-        uses: std::mem::take(&mut e.uses),
     }
 }
 
 fn contract_ref(e: &Edge) -> Contract {
-    Contract { params: e.params.clone(), returns: e.returns.clone(), uses: e.uses.clone() }
+    Contract { params: e.params.clone(), returns: e.returns.clone() }
 }
 
 fn mentioned(e: &Edge) -> impl Iterator<Item = &String> {
@@ -237,6 +250,9 @@ fn changed_models(old: &BTreeMap<String, Model>, new: &BTreeMap<String, Model>) 
             (Some(a), Some(b)) => a.fields != b.fields,
             _ => true,
         })
+        // An interface in a signature is a service being handed over. A new
+        // method on it does not change what is sent.
+        .filter(|id| new.get(*id).or(old.get(*id)).is_none_or(|m| m.kind != ClassKind::Interface))
         .cloned()
         .collect();
     // A payload changes when a model nested in it does. Database models are the
@@ -285,7 +301,7 @@ mod tests {
         let label = |id: &str| {
             let n = g.nodes.iter().find(|n| n.id == id).unwrap();
             match &n.kind {
-                Kind::Endpoint { method, path } => format!("{method} {path}"),
+                Kind::Endpoint { method, path, .. } => format!("{method} {path}"),
                 _ => n.label.clone(),
             }
         };
@@ -319,15 +335,8 @@ mod tests {
     fn a_changed_model_marks_the_arrows_that_carry_it() {
         let svc = SVC.replace("n: int", "n: int\n    extra: str");
         let g = pr(&[("main.py", MAIN), ("svc.py", SVC)], &[("main.py", MAIN), ("svc.py", &svc)]);
-        assert_eq!(
-            marks(&g),
-            [
-                "Changed In",
-                "Changed POST /a -> In",
-                "Changed POST /a -> make",
-                "Changed make -> In"
-            ]
-        );
+        // the API too: that is what its callers send
+        assert_eq!(marks(&g), ["Changed POST /a", "Changed POST /a -> make"]);
         assert_eq!(g.models["class:svc.py::In"].fields.len(), 2);
         assert_eq!(g.models_before["class:svc.py::In"].fields.len(), 1);
     }
@@ -348,7 +357,7 @@ mod tests {
         let g = pr(&[("main.py", MAIN), ("svc.py", SVC)], &[("main.py", &main), ("svc.py", svc)]);
         assert_eq!(
             marks(&g),
-            ["Changed POST /a", "Removed POST /a -> make", "Removed make", "Removed make -> In"]
+            ["Changed POST /a", "Removed POST /a -> make", "Removed make"]
         );
     }
 
@@ -421,6 +430,24 @@ mod tests {
                 ("item".to_string(), Some(Change::Changed)),
             ]
         );
+    }
+
+    #[test]
+    fn a_changed_api_contract_keeps_the_old_one() {
+        let main = MAIN.replace("def a(x: In)", "def a(x: In, dry: bool = False)");
+        let g = pr(&[("main.py", MAIN), ("svc.py", SVC)], &[("main.py", &main), ("svc.py", SVC)]);
+        assert_eq!(marks(&g), ["Changed POST /a"]);
+        let (now, then) = g
+            .nodes
+            .iter()
+            .find_map(|n| match &n.kind {
+                Kind::Endpoint { contract, before: Some(b), .. } => {
+                    Some((contract.request.len(), b.request.len()))
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!((now, then), (2, 1));
     }
 
     #[test]

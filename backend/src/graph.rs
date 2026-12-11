@@ -62,14 +62,25 @@ pub struct Loc {
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Kind {
-    Endpoint { method: String, path: String },
-    Function,
-    Class {
-        #[serde(rename = "classKind")]
-        class_kind: ClassKind,
+    Endpoint {
+        method: String,
+        path: String,
+        #[serde(flatten)]
+        contract: EndpointContract,
+        /// Before the pull request, if it changed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        before: Option<EndpointContract>,
     },
+    Function,
     Database { engine: Engine, tables: Vec<Table> },
     Http { requests: Vec<Request> },
+}
+
+/// What an API's caller sends, and what it gets back.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct EndpointContract {
+    pub request: Vec<Param>,
+    pub response: Vec<TypeRef>,
 }
 
 #[derive(Debug, Serialize)]
@@ -111,7 +122,6 @@ pub struct Request {
 #[serde(rename_all = "lowercase")]
 pub enum EdgeKind {
     Call,
-    Class,
     Database,
     Http,
 }
@@ -128,9 +138,6 @@ pub struct Edge {
     pub params: Vec<Param>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub returns: Option<TypeRef>,
-    /// For class edges: how the function uses the class.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub uses: Vec<How>,
     /// For database edges.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tables: Vec<EdgeTable>,
@@ -150,8 +157,6 @@ pub struct Contract {
     pub params: Vec<Param>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub returns: Option<TypeRef>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub uses: Vec<How>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -228,7 +233,15 @@ pub fn build_within(p: &Program, universe: Option<&BTreeSet<String>>) -> Graph {
             label: f.label.clone(),
             service: e.service.clone(),
             loc: Some(loc(f)),
-            kind: Kind::Endpoint { method: e.method.clone(), path: e.path.clone() },
+            kind: Kind::Endpoint {
+                method: e.method.clone(),
+                path: e.path.clone(),
+                contract: EndpointContract {
+                    request: e.request.clone(),
+                    response: e.response.clone(),
+                },
+                before: None,
+            },
             change: None,
         });
     }
@@ -241,11 +254,6 @@ pub fn build_within(p: &Program, universe: Option<&BTreeSet<String>>) -> Graph {
         b.expand(&id, f, &mut queue);
         for c in &e.extra_calls {
             b.call(&id, f, c, &mut queue);
-        }
-        if let Some(r) = &e.response {
-            for m in &r.models {
-                b.class(&id, f, m, How::Returns, f.line);
-            }
         }
     }
     // Blocks asked for that no endpoint leads to any more.
@@ -309,7 +317,6 @@ impl<'a> Builder<'a> {
                     certain: false,
                     params: Vec::new(),
                     returns: None,
-                    uses: Vec::new(),
                     tables: Vec::new(),
                     requests: Vec::new(),
                     sites: Vec::new(),
@@ -346,32 +353,12 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn class(&mut self, from: &str, f: &Function, id: &str, how: How, line: usize) {
-        let Some(c) = self.classes.get(id).copied() else { return };
-        self.add(Node {
-            id: c.id.clone(),
-            label: c.name.clone(),
-            service: c.service.clone(),
-            loc: Some(Loc { file: c.file.clone(), line: c.line, end_line: c.end_line }),
-            kind: Kind::Class { class_kind: c.kind },
-            change: None,
-        });
-        let Some(e) = self.edge(from, &c.id, EdgeKind::Class, true) else { return };
-        if !e.uses.contains(&how) {
-            e.uses.push(how);
-        }
-        push_site(e, &f.file, line, "");
-    }
-
     /// Adds everything one function touches.
     fn expand(&mut self, from: &str, f: &'a Function, queue: &mut VecDeque<String>) {
         for c in &f.calls {
             if c.target != f.id {
                 self.call(from, f, c, queue);
             }
-        }
-        for u in &f.class_uses {
-            self.class(from, f, &u.class, u.how, u.line);
         }
         for a in &f.db {
             self.database(from, f, a);
@@ -444,7 +431,8 @@ impl<'a> Builder<'a> {
         });
         let r = Request {
             node: from.to_string(),
-            method: h.method.clone(),
+            // a method picked at run time
+            method: if h.method.starts_with('{') { "ANY".into() } else { h.method.clone() },
             url: h.url.clone(),
             file: f.file.clone(),
             line: h.line,
@@ -469,8 +457,11 @@ impl<'a> Builder<'a> {
         for e in &self.edges {
             want.extend(e.params.iter().flat_map(|p| p.ty.models.clone()));
             want.extend(e.returns.iter().flat_map(|r| r.models.clone()));
-            if e.kind == EdgeKind::Class {
-                want.push(e.target.clone());
+        }
+        for n in self.nodes.values() {
+            if let Kind::Endpoint { contract: c, .. } = &n.kind {
+                want.extend(c.request.iter().flat_map(|p| p.ty.models.clone()));
+                want.extend(c.response.iter().flat_map(|r| r.models.clone()));
             }
         }
         let mut models = BTreeMap::new();
@@ -529,8 +520,8 @@ fn host_of(url: &str) -> String {
     if let Some(r) = rest.strip_prefix('{') {
         // A setting name says which service it is; a local called `url` does not.
         let var = r.split('}').next().unwrap_or("");
-        let is_path = var.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
-        let telling = var.contains('.') || var.chars().any(|c| c.is_uppercase());
+        let is_path = var.chars().all(|c| c.is_alphanumeric() || "_.:".contains(c));
+        let telling = var.contains('.') || var.starts_with(|c: char| c.is_uppercase());
         return if is_path && telling { var.into() } else { UNKNOWN_HOST.into() };
     }
     let host = rest.split(['/', '?']).next().unwrap_or("");

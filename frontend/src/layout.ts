@@ -25,8 +25,6 @@ export function size(b: Block): { w: number; h: number } {
     }
     case "function":
       return { w: clamp(b.label.length * CHAR + 40, 130, 340), h: 50 };
-    case "class":
-      return { w: clamp(b.label.length * CHAR + 40, 110, 320), h: 58 };
     case "http":
       return { w: clamp(b.label.length * CHAR + 84, 150, 340), h: 54 };
     case "database":
@@ -34,7 +32,7 @@ export function size(b: Block): { w: number; h: number } {
   }
 }
 
-const LAYER = { endpoint: "0", function: "1", class: "1", http: "1", database: "2" };
+const LAYER = { endpoint: "0", function: "1", http: "1", database: "2" };
 
 export async function layout(blocks: Block[], links: Link[]): Promise<Placed> {
   const kind = new Map(blocks.map((b) => [b.id, b.kind]));

@@ -28,7 +28,6 @@ pub struct Function {
     pub params: Vec<Param>,
     pub returns: TypeRef,
     pub calls: Vec<Call>,
-    pub class_uses: Vec<ClassUse>,
     pub db: Vec<DbAccess>,
     pub http: Vec<HttpCall>,
 }
@@ -55,21 +54,6 @@ pub struct Call {
     pub certain: bool,
     pub line: usize,
     pub text: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum How {
-    Takes,
-    Returns,
-    Creates,
-}
-
-#[derive(Debug, Clone)]
-pub struct ClassUse {
-    pub class: String,
-    pub how: How,
-    pub line: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -136,6 +120,7 @@ pub enum ClassKind {
     Class,
     Model,
     Enum,
+    Interface,
 }
 
 #[derive(Debug, Clone)]
@@ -145,8 +130,6 @@ pub struct Class {
     pub kind: ClassKind,
     pub file: String,
     pub line: usize,
-    pub end_line: usize,
-    pub hash: u64,
     pub service: String,
     pub fields: Vec<Field>,
     pub table: Option<String>,
@@ -165,8 +148,9 @@ pub struct Endpoint {
     pub path: String,
     pub handler: String,
     pub service: String,
-    /// Declared response type when it differs from the handler's return type.
-    pub response: Option<TypeRef>,
+    /// What a caller sends, and what it gets back.
+    pub request: Vec<Param>,
+    pub response: Vec<TypeRef>,
     /// Calls made on behalf of the route but not written in the handler body
     /// (router-level dependencies, middleware).
     pub extra_calls: Vec<Call>,
@@ -216,7 +200,6 @@ impl Program {
             f.params.iter_mut().for_each(|p| ty(&mut p.ty));
             ty(&mut f.returns);
             f.calls.iter_mut().for_each(|c| id(&mut c.target));
-            f.class_uses.iter_mut().for_each(|u| id(&mut u.class));
         }
         for c in &mut self.classes {
             serve(&c.file, &mut c.service);
@@ -228,6 +211,7 @@ impl Program {
                 e.service = s.clone();
             }
             id(&mut e.handler);
+            e.request.iter_mut().for_each(|p| ty(&mut p.ty));
             e.response.iter_mut().for_each(ty);
             e.extra_calls.iter_mut().for_each(|c| id(&mut c.target));
         }

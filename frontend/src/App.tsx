@@ -33,7 +33,8 @@ export function App() {
     es.addEventListener("stage", (e) => setState({ at: "working", stage: e.data }));
     es.addEventListener("done", (e) => {
       es.close();
-      setState({ at: "done", report: JSON.parse(e.data), url: link });
+      const { repo, graph } = JSON.parse(e.data);
+      setState({ at: "done", report: { repo, ...graph }, url: link });
     });
     es.addEventListener("failed", (e) => {
       es.close();
@@ -110,8 +111,8 @@ export function App() {
 function Sample() {
   const loc = { service: "", file: "users.py", line: 1, endLine: 1 };
   const b: [Block, number, number, number, number][] = [
-    [{ ...loc, id: "a", kind: "endpoint", label: "create_user", method: "POST", path: "/users" }, 210, 0, 180, 58],
-    [{ ...loc, id: "b", kind: "class", label: "UserCreate", classKind: "model" }, 20, 112, 130, 58],
+    [{ ...loc, id: "a", kind: "endpoint", label: "create_user", method: "POST", path: "/users", request: [], response: [] }, 210, 0, 180, 58],
+    [{ ...loc, id: "b", kind: "function", label: "check_token" }, 20, 112, 140, 50],
     [{ ...loc, id: "c", kind: "function", label: "UserService.create" }, 213, 112, 174, 50],
     [{ id: "d", service: "", kind: "http", label: "api.mail.com", requests: [] }, 430, 110, 170, 54],
     [{ id: "e", service: "", kind: "database", label: "PostgreSQL", engine: "postgresql", tables: [] }, 236, 212, 128, 132],
@@ -120,7 +121,7 @@ function Sample() {
     <div className="sample" aria-hidden="true">
       <svg width="620" height="344">
         <g className="wires">
-          <path d="M300,58V112M300,162V214M270,58V85H85V112M330,58V85H515V110" />
+          <path d="M300,58V112M300,162V214M270,58V85H90V112M330,58V85H515V110" />
         </g>
       </svg>
       {b.map(([block, x, y, w, h]) => (
@@ -237,7 +238,7 @@ function Workspace({ report, form }: { report: Report; form: React.ReactNode }) 
       {endpoints.length === 0 ? (
         <div className="empty">
           <h1>No APIs found in {owner}/{repo}</h1>
-          <p>Only Python services built with FastAPI can be charted so far.</p>
+          <p>Services in Python (FastAPI), Go (net/http, Gin), C# (ASP.NET controllers) and Rust (Axum, Actix, Rocket) can be charted.</p>
         </div>
       ) : (
         <div className="work">

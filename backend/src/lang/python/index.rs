@@ -2,6 +2,7 @@
 //! how names resolve between them.
 
 use crate::ir::ClassKind;
+pub use crate::lang::named;
 use std::collections::HashMap;
 use tree_sitter::{Node, Tree};
 
@@ -106,11 +107,6 @@ struct Scope {
     file: usize,
     class: Option<usize>,
     func: Option<usize>,
-}
-
-pub fn named<'a>(n: Node<'a>) -> Vec<Node<'a>> {
-    let mut c = n.walk();
-    n.named_children(&mut c).filter(|x| x.kind() != "comment").collect()
 }
 
 impl PyFile {

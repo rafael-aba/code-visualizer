@@ -12,6 +12,6 @@ pub fn read(files: &[(&str, &str)]) -> (Project, Program) {
     }
     let project = Project::load(dir.path(), "repo");
     let mut p = Program::default();
-    crate::lang::python::analyze(&project, &mut p);
+    crate::lang::analyze(&project, &mut p);
     (project, p)
 }
